@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Revisão</title>
+  <meta name="theme-color" content="#0f172a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font-family: system-ui, -apple-system, sans-serif;
+  background: #0f172a;
+  color: #e2e8f0;
+  min-height: 100vh;
+  padding: 12px;
+  max-width: 520px;
+  margin: 0 auto;
+}
+header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+header h1 { flex: 1; font-size: 1.25rem; }
+button {
+  background: #334155;
+  color: #e2e8f0;
+  border: none;
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+button:active { background: #475569; }
+button.danger { background: #7f1d1d; }
+button.icon { padding: 6px 10px; }
+.list { display: flex; flex-direction: column; gap: 8px; }
+.item {
+  background: #1e293b;
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.item > div { flex: 1; }
+.muted { color: #94a3b8; font-size: 0.85rem; margin-top: 2px; }
+.center { text-align: center; padding: 40px 0; }
+.card {
+  background: #1e293b;
+  border-radius: 14px;
+  padding: 24px 16px;
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 12px;
+  cursor: pointer;
+  margin-bottom: 16px;
+}
+.card img { max-width: 100%; max-height: 200px; border-radius: 8px; }
+.card-text { font-size: 1.15rem; line-height: 1.4; white-space: pre-wrap; }
+.hint { color: #64748b; font-size: 0.8rem; }
+.tags { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+.tag { background: #334155; padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; }
+.buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 16px; }
+.buttons button { padding: 14px; font-weight: 600; }
+.again { background: #7f1d1d; }
+.hard { background: #9a3412; }
+.good { background: #166534; }
+.easy { background: #1e40af; }
+footer { display: flex; gap: 8px; margin-top: 12px; }
+footer button { flex: 1; }
+  </style>
+</head>
+<body>
+  <div id="app">Carregando...</div>
+  <script>
+const DB_NAME = 'revisao-db';
+const DB_VERSION = 1;
+let db;
+
+function openDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = e => {
+      const d = e.target.result;
+      if (!d.objectStoreNames.contains('data')) d.createObjectStore('data');
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function loadData() {
+  db = await openDB();
+  return new Promise(resolve => {
+    const tx = db.transaction('data', 'readonly');
+    const req = tx.objectStore('data').get('app');
+    req.onsuccess = () => resolve(req.result || getEmptyState());
+    req.onerror = () => resolve(getEmptyState());
+  });
+}
+
+async function saveData(data) {
+  if (!db) db = await openDB();
+  return new Promise(resolve => {
+    const tx = db.transaction('data', 'readwrite');
+    tx.objectStore('data').put(data, 'app');
+    tx.oncomplete = resolve;
+  });
+}
+
+function getEmptyState() {
+  return {
+    folders: [{ id: uid(), name: 'Geral', decks: [] }],
+    tags: [],
+    currentFolder: null,
+    currentDeck: null
+  };
+}
+
+function uid() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+}
+
+const FSRS = {
+  requestRetention: 0.9,
+  maximumInterval: 36500,
+  w: [0.4, 0.6, 2.4, 5.8, 4.93, 0.94, 0.86, 0.01, 1.49, 0.14, 0.94, 2.18, 0.05, 0.34, 1.26, 0.29, 2.61],
+  createCard() {
+    return {
+      id: uid(), front: '', back: '', image: null, tags: [],
+      stability: 0, difficulty: 0, elapsedDays: 0, scheduledDays: 0,
+      reps: 0, lapses: 0, state: 0, due: Date.now(), lastReview: null
+    };
+  },
+  review(card, rating) {
+    const now = Date.now();
+    const c = { ...card };
+    const r = rating;
+    if (c.state === 0) {
+      c.difficulty = this.initDifficulty(r);
+      c.stability = this.initStability(r);
+    } else {
+      const elapsed = Math.max(0, (now - (c.lastReview || now)) / 86400000);
+      c.elapsedDays = elapsed;
+      c.difficulty = this.nextDifficulty(c.difficulty, r);
+      c.stability = this.nextStability(c.difficulty, c.stability, r, elapsed);
+    }
+    c.reps += 1;
+    if (r === 1) c.lapses += 1;
+    c.lastReview = now;
+    c.state = r === 1 ? 3 : 2;
+    const interval = this.nextInterval(c.stability);
+    c.scheduledDays = interval;
+    c.due = now + interval * 86400000;
+    return c;
+  },
+  initDifficulty(r) { return Math.min(10, Math.max(1, this.w[4] - this.w[5] * (r - 3))); },
+  initStability(r) { return Math.max(0.1, this.w[r - 1]); },
+  nextDifficulty(d, r) {
+    const next = d - this.w[6] * (r - 3);
+    return Math.min(10, Math.max(1, this.w[7] * this.initDifficulty(3) + (1 - this.w[7]) * next));
+  },
+  nextStability(d, s, r, elapsed) {
+    if (r === 1) {
+      return Math.min(s, this.w[11] * Math.pow(d, -this.w[12]) * (Math.pow(s + 1, this.w[13]) - 1) * Math.exp(this.w[14] * (1 - this.retrievability(s, elapsed))));
+    }
+    const hardPenalty = r === 2 ? this.w[15] : 1;
+    const easyBonus = r === 4 ? this.w[16] : 1;
+    return s * (1 + Math.exp(this.w[8]) * (11 - d) * Math.pow(s, -this.w[9]) * (Math.exp((1 - this.retrievability(s, elapsed)) * this.w[10]) - 1) * hardPenalty * easyBonus);
+  },
+  retrievability(s, elapsed) { return Math.pow(1 + elapsed / (9 * s), -1); },
+  nextInterval(s) {
+    const i = (s / this.factor()) * (Math.pow(this.requestRetention, -1 / 0.5) - 1);
+    return Math.max(1, Math.min(this.maximumInterval, Math.round(i)));
+  },
+  factor() { return Math.pow(0.9, -1 / 0.5) - 1; }
+};
+
+let state = null;
+let currentCard = null;
+let showingBack = false;
+
+async function init() {
+  state = await loadData();
+  if (!state.currentFolder && state.folders.length) state.currentFolder = state.folders[0].id;
+  render();
+}
+
+function render() {
+  const app = document.getElementById('app');
+  if (!state) return;
+  if (!state.currentFolder) app.innerHTML = foldersView();
+  else if (!state.currentDeck) app.innerHTML = decksView();
+  else app.innerHTML = reviewView();
+}
+
+function foldersView() {
+  const list = state.folders.map(f => `
+    <div class="item" onclick="openFolder('${f.id}')">
+      <div><strong>${esc(f.name)}</strong><div class="muted">${f.decks.length} deck${f.decks.length !== 1 ? 's' : ''}</div></div>
+      <button class="icon" onclick="event.stopPropagation(); renameFolder('${f.id}')">✎</button>
+      <button class="icon danger" onclick="event.stopPropagation(); deleteFolder('${f.id}')">✕</button>
+    </div>`).join('');
+  return `
+    <header><h1>Pastas</h1><button onclick="addFolder()">+ Pasta</button></header>
+    <div class="list">${list || '<p class="muted">Nenhuma pasta</p>'}</div>
+    <footer><button onclick="exportData()">Exportar</button><button onclick="importData()">Importar</button></footer>`;
+}
+
+function decksView() {
+  const folder = state.folders.find(f => f.id === state.currentFolder);
+  if (!folder) return foldersView();
+  const list = folder.decks.map(d => {
+    const due = d.cards.filter(c => c.due <= Date.now()).length;
+    return `
+      <div class="item" onclick="openDeck('${d.id}')">
+        <div><strong>${esc(d.name)}</strong><div class="muted">${d.cards.length} cartas • ${due} para revisar</div></div>
+        <button class="icon" onclick="event.stopPropagation(); renameDeck('${d.id}')">✎</button>
+        <button class="icon danger" onclick="event.stopPropagation(); deleteDeck('${d.id}')">✕</button>
+      </div>`;
+  }).join('');
+  return `
+    <header><button onclick="backToFolders()">←</button><h1>${esc(folder.name)}</h1><button onclick="addDeck()">+ Deck</button></header>
+    <div class="list">${list || '<p class="muted">Nenhum deck</p>'}</div>
+    <footer><button onclick="manageTags()">Etiquetas</button></footer>`;
+}
+
+function reviewView() {
+  const folder = state.folders.find(f => f.id === state.currentFolder);
+  const deck = folder?.decks.find(d => d.id === state.currentDeck);
+  if (!deck) return decksView();
+  const dueCards = deck.cards.filter(c => c.due <= Date.now());
+  if (!currentCard && dueCards.length) {
+    currentCard = dueCards[Math.floor(Math.random() * dueCards.length)];
+    showingBack = false;
+  }
+  if (!currentCard) {
+    return `
+      <header><button onclick="backToDecks()">←</button><h1>${esc(deck.name)}</h1><button onclick="addCard()">+ Carta</button></header>
+      <div class="center"><p>Nenhuma carta para revisar agora.</p><button onclick="addCard()">Adicionar carta</button></div>`;
+  }
+  const img = currentCard.image ? `<img src="${currentCard.image}" alt="">` : '';
+  const tags = (currentCard.tags || []).map(t => `<span class="tag">${esc(t)}</span>`).join(' ');
+  return `
+    <header><button onclick="backToDecks()">←</button><h1>${esc(deck.name)}</h1><div class="muted">${dueCards.length} restantes</div></header>
+    <div class="card" onclick="flip()">${img}<div class="card-text">${showingBack ? esc(currentCard.back) : esc(currentCard.front)}</div>${tags ? `<div class="tags">${tags}</div>` : ''}<div class="hint">${showingBack ? 'Toque para ver a frente' : 'Toque para ver o verso'}</div></div>
+    ${showingBack ? `<div class="buttons"><button class="again" onclick="rate(1)">Again</button><button class="hard" onclick="rate(2)">Hard</button><button class="good" onclick="rate(3)">Good</button><button class="easy" onclick="rate(4)">Easy</button></div>` : ''}
+    <footer><button onclick="editCard()">Editar</button><button class="danger" onclick="deleteCard()">Apagar</button><button onclick="addImageToCurrent()">Foto</button></footer>`;
+}
+
+function flip() { showingBack = !showingBack; render(); }
+
+function rate(r) {
+  if (!currentCard) return;
+  const folder = state.folders.find(f => f.id === state.currentFolder);
+  const deck = folder.decks.find(d => d.id === state.currentDeck);
+  const idx = deck.cards.findIndex(c => c.id === currentCard.id);
+  if (idx === -1) return;
+  deck.cards[idx] = FSRS.review(currentCard, r);
+  currentCard = null;
+  showingBack = false;
+  saveData(state).then(render);
+}
+
+function openFolder(id) { state.currentFolder = id; state.currentDeck = null; currentCard = null; saveData(state).then(render); }
+function openDeck(id) { state.currentDeck = id; currentCard = null; saveData(state).then(render); }
+function backToFolders() { state.currentFolder = null; state.currentDeck = null; currentCard = null; saveData(state).then(render); }
+function backToDecks() { state.currentDeck = null; currentCard = null; saveData(state).then(render); }
+
+function addFolder() {
+  const name = prompt('Nome da pasta:');
+  if (!name) return;
+  state.folders.push({ id: uid(), name: name.trim(), decks: [] });
+  saveData(state).then(render);
+}
+function renameFolder(id) {
+  const f = state.folders.find(x => x.id === id);
+  if (!f) return;
+  const name = prompt('Novo nome:', f.name);
+  if (!name) return;
+  f.name = name.trim();
+  saveData(state).then(render);
+}
+function deleteFolder(id) {
+  if (!confirm('Apagar esta pasta e todos os decks?')) return;
+  state.folders = state.folders.filter(f => f.id !== id);
+  if (state.currentFolder === id) state.currentFolder = null;
+  saveData(state).then(render);
+}
+function addDeck() {
+  const folder = state.folders.find(f => f.id === state.currentFolder);
+  if (!folder) return;
+  const name = prompt('Nome do deck:');
+  if (!name) return;
+  folder.decks.push({ id: uid(), name: name.trim(), cards: [] });
+  saveData(state).then(render);
+}
+function renameDeck(id) {
+  const folder = state.folders.find(f => f.id === state.currentFolder);
+  const d = folder?.decks.find(x => x.id === id);
+  if (!d) return;
+  const name = prompt('Novo nome:', d.name);
+  if (!name) return;
+  d.name = name.trim();
+  saveData(state).then(render);
+}
+function deleteDeck(id) {
+  if (!confirm('Apagar este deck e todas as cartas?')) return;
+  const folder = state.folders.find(f => f.id === state.currentFolder);
+  if (!folder) return;
+  folder.decks = folder.decks.filter(d => d.id !== id);
+  if (state.currentDeck === id) state.currentDeck = null;
+  saveData(state).then(render);
+}
+function addCard() {
+  const folder = state.folders.find(f => f.id === state.currentFolder);
+  const deck = folder?.decks.find(d => d.id === state.currentDeck);
+  if (!deck) return;
+  const front = prompt('Frente:');
+  if (!front) return;
+  const back = prompt('Verso:') || '';
+  const card = FSRS.createCard();
+  card.front = front;
+  card.back = back;
+  deck.cards.push(card);
+  saveData(state).then(render);
+}
+function editCard() {
+  if (!currentCard) return;
+  const front = prompt('Frente:', currentCard.front);
+  if (front === null) return;
+  const back = prompt('Verso:', currentCard.back);
+  if (back === null) return;
+  currentCard.front = front;
+  currentCard.back = back;
+  const folder = state.folders.find(f => f.id === state.currentFolder);
+  const deck = folder.decks.find(d => d.id === state.currentDeck);
+  const idx = deck.cards.findIndex(c => c.id === currentCard.id);
+  if (idx !== -1) deck.cards[idx] = currentCard;
+  saveData(state).then(render);
+}
+function deleteCard() {
+  if (!currentCard || !confirm('Apagar esta carta?')) return;
+  const folder = state.folders.find(f => f.id === state.currentFolder);
+  const deck = folder.decks.find(d => d.id === state.currentDeck);
+  deck.cards = deck.cards.filter(c => c.id !== currentCard.id);
+  currentCard = null;
+  saveData(state).then(render);
+}
+function manageTags() {
+  const action = prompt('1 = ver tags\n2 = adicionar tag\n3 = apagar tag');
+  if (action === '1') alert(state.tags.length ? state.tags.join(', ') : 'Nenhuma etiqueta');
+  else if (action === '2') {
+    const t = prompt('Nova etiqueta:');
+    if (t && !state.tags.includes(t.trim())) { state.tags.push(t.trim()); saveData(state); }
+  } else if (action === '3') {
+    const t = prompt('Etiqueta para apagar:');
+    state.tags = state.tags.filter(x => x !== t);
+    saveData(state);
+  }
+}
+function exportData() {
+  const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'revisao-backup.json';
+  a.click();
+}
+function importData() {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'application/json';
+  input.onchange = e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const data = JSON.parse(reader.result);
+        if (data.folders) {
+          state = data;
+          currentCard = null;
+          saveData(state).then(render);
+          alert('Importado com sucesso');
+        } else alert('Arquivo inválido');
+      } catch { alert('Erro ao ler o arquivo'); }
+    };
+    reader.readAsText(file);
+  };
+  input.click();
+}
+function addImageToCurrent() {
+  if (!currentCard) return;
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/*';
+  input.onchange = e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      currentCard.image = reader.result;
+      const folder = state.folders.find(f => f.id === state.currentFolder);
+      const deck = folder.decks.find(d => d.id === state.currentDeck);
+      const idx = deck.cards.findIndex(c => c.id === currentCard.id);
+      if (idx !== -1) deck.cards[idx] = currentCard;
+      saveData(state).then(render);
+    };
+    reader.readAsDataURL(file);
+  };
+  input.click();
+}
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+init();
+  </script>
+</body>
+</html>
